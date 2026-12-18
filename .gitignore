@@ -5,6 +5,7 @@ target/*
 script.rcd.bak
 script_code.dat.bak
 script_code_jp.dat.bak
+map13.msd.bak
 custom-placement.txt
 misc/rcdout-safe.txt
 misc/rcdType1.1.txt
@@ -13,3 +14,11 @@ log.txt
 
 # seed folders
 *[0-9]
+
+.vscode/
+
+# Local tools (Maven and other one-off utilities). Not part of the project.
+/tools/
+
+# Shaded jar copied to the repo root by the build task.
+/*.jar
