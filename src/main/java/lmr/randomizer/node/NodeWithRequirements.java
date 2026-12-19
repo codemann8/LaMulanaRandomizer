@@ -142,6 +142,35 @@ public class NodeWithRequirements {
     }
 
     /**
+     * True when adding {@code newState} would satisfy this node. Does not
+     * change the requirement lists. Sets are checked in order, the same way
+     * as {@link #updateRequirements(String)}: a set that forbids the new
+     * state fails the node before a later set is considered, and a set that
+     * the new state finishes succeeds before a later forbidding set is seen.
+     */
+    public boolean wouldBeClearedBy(String newState) {
+        for(List<String> requirementSet : listOfRequirementSets) {
+            if(requirementSet.contains("!" + newState)) {
+                return false;
+            }
+            boolean cleared = true;
+            for(String requirement : requirementSet) {
+                if(requirement.equals(newState)) {
+                    continue;
+                }
+                if(!requirement.startsWith("!")) {
+                    cleared = false;
+                    break;
+                }
+            }
+            if(cleared) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * // todo: currently this only checks direct requirements; should it check indirect ones also?
      * @param item an item we're considering putting in this node
      * @return true if the node can contain the item

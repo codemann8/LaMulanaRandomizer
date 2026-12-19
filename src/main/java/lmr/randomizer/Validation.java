@@ -344,12 +344,10 @@ public class Validation {
             }
         }
         if(Settings.isRequireFullAccess() && !customPlacementData.getRemovedItems().isEmpty()) {
-            if(Settings.isRequireFullAccess()) {
-                JOptionPane.showMessageDialog(randomizerUI,
-                        "Please disable the setting \"Require all items to be accessible\"",
-                        "Custom placement error", JOptionPane.ERROR_MESSAGE);
-                return false;
-            }
+            JOptionPane.showMessageDialog(randomizerUI,
+                    Translations.getText("logic.itemAccessibility.mustBeNone"),
+                    "Custom placement error", JOptionPane.ERROR_MESSAGE);
+            return false;
         }
         for(String customRemovedItem : customPlacementData.getRemovedItems()) {
             if(Settings.getStartingItems().contains(customRemovedItem)) {
@@ -717,7 +715,7 @@ public class Validation {
 //        }
         if(Settings.isRequireFullAccess() && Settings.isRemoveMainWeapons()) {
             JOptionPane.showMessageDialog(randomizerUI,
-                    "The setting \"Require all items to be accessible\" cannot be used when removing Main Weapons",
+                    Translations.getText("logic.itemAccessibility.mustBeNone") + " when removing Main Weapons",
                     "Randomizer error", JOptionPane.ERROR_MESSAGE);
             return false;
         }
@@ -736,8 +734,7 @@ public class Validation {
         if(HolidaySettings.isHalloween2019Mode()){
             if(Settings.isRequireFullAccess()) {
                 JOptionPane.showMessageDialog(randomizerUI,
-                        String.format("The setting \"%s\" cannot be used with this mode",
-                                Translations.getText("logic.requireFullAccess.short")),
+                        Translations.getText("logic.itemAccessibility.mustBeNone"),
                         "Randomizer error", JOptionPane.ERROR_MESSAGE);
                 return false;
             }
@@ -795,7 +792,7 @@ public class Validation {
             }
             if(Settings.isRequireFullAccess()) {
                 warnings.append('\n')
-                        .append(String.format("The setting \"%s\" cannot be used", Translations.getText("logic.requireFullAccess.short")));
+                        .append(Translations.getText("logic.itemAccessibility.mustBeNone"));
             }
             if(warnings.length() > 0) {
                 warnings.deleteCharAt(0);
@@ -809,8 +806,7 @@ public class Validation {
         if(HolidaySettings.isFools2020Mode()) {
             if(Settings.isRequireFullAccess()) {
                 JOptionPane.showMessageDialog(randomizerUI,
-                        String.format("The setting \"%s\" cannot be used with this mode",
-                                Translations.getText("logic.requireFullAccess.short")),
+                        Translations.getText("logic.itemAccessibility.mustBeNone"),
                         "Randomizer error", JOptionPane.ERROR_MESSAGE);
                 return false;
             }
@@ -836,8 +832,7 @@ public class Validation {
         if(HolidaySettings.isFools2021Mode()) {
             if(Settings.isRequireFullAccess()) {
                 JOptionPane.showMessageDialog(randomizerUI,
-                        String.format("The setting \"%s\" cannot be used with this mode",
-                                Translations.getText("logic.requireFullAccess.short")),
+                        Translations.getText("logic.itemAccessibility.mustBeNone"),
                         "Randomizer error", JOptionPane.ERROR_MESSAGE);
                 return false;
             }

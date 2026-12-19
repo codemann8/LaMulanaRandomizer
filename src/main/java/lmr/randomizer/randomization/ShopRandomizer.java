@@ -177,6 +177,14 @@ public abstract class ShopRandomizer {
         return false;
     }
 
+    public void placeItemAt(String item, String location) {
+        mapOfShopInventoryItemToContents.put(location, item);
+        unassignedShopItemLocations.remove(location);
+        if(item.contains("Sacred Orb")) {
+            shopsWithTransformations.add(location.substring(0, location.indexOf(")") + 1));
+        }
+    }
+
     public void updateNeburShop() {
         String location = MSX_SHOP_NAME + " Item 2";
         if(!mapOfShopInventoryItemToContents.containsKey(location)) {

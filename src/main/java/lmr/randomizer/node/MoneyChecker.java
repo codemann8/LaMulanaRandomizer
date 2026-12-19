@@ -98,9 +98,9 @@ public class MoneyChecker {
 
     private String checkState(String stateToUpdate) {
         if(stateToUpdate.startsWith("Coin:")) {
+            // Same name as the original chest. Do not delete that chest here.
             accessedMoney += DataFromFile.getMapOfItemToUsefulIdentifyingRcdData().get(stateToUpdate).getInventoryArg();
             accessedNodes.add(stateToUpdate);
-            mapOfNodeNameToRequirementsObject.remove(stateToUpdate);
             queuedUpdates.remove(stateToUpdate);
             return null;
         }
@@ -110,7 +110,9 @@ public class MoneyChecker {
             return "Sacred Orb";
         }
         if(!"Whip".equals(Settings.getCurrentStartingWeapon()) && "Whip".equals(stateToUpdate)) {
-            return null; // Whip is a removed item.
+            // Same as AccessChecker: a removed whip must leave the queue.
+            queuedUpdates.remove(stateToUpdate);
+            return null;
         }
         if(stateToUpdate.equals("Vessel")) {
             if(Settings.getMedicineColor() != null) {

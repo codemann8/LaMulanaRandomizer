@@ -695,6 +695,26 @@ public class Main {
         updateHistory.add(new ProgressUpdate(startTime, 0));
         while(true) {
             ++attempt;
+            if(Boolean.getBoolean("lmr.stopAfterLogic") && attempt > Integer.getInteger("lmr.logicAttempts", 8)) {
+                FileUtils.logFlush("Logic-only stopped after " + (attempt - 1) + " attempts.");
+                dialog.setSafeClose(true);
+                return;
+            }
+            // Only "All locations reachable" stops at 500. Removed items can
+            // make a location impossible, and that combination is the user's
+            // choice. Legacy, beatable-only, and Fools 2020 are not capped:
+            // Fools skips attempts on purpose, and the older modes often need
+            // more than 500 tries.
+            if(Settings.getItemAccessibility() == ItemAccessibility.GUARANTEED && attempt > 500) {
+                FileUtils.logFlush("Stopped after " + (attempt - 1) + " attempts without a reachable seed.");
+                dialog.progressBar.setIndeterminate(false);
+                dialog.setSafeClose(true);
+                dialog.setVisible(false);
+                JOptionPane.showMessageDialog(f,
+                        "Could not generate a seed in " + (attempt - 1) + " attempts. The settings may make one or more locations impossible to reach.",
+                        "Randomizer error", JOptionPane.ERROR_MESSAGE);
+                return;
+            }
             long now = System.nanoTime();
 
             determineRemovedItems(totalItemsRemoved, random);
@@ -729,7 +749,8 @@ public class Main {
                 startingNodes.add("State: Endless L1 Open");
             }
 
-            if(!initiallyAccessibleItems.isEmpty()) {
+            if(!initiallyAccessibleItems.isEmpty()
+                    && Settings.getItemAccessibility() != ItemAccessibility.GUARANTEED) {
                 DataFromFile.clearInitialLocations();
                 AccessChecker initiallyAccessibleLocationFinder = new AccessChecker(accessChecker, true);
                 initiallyAccessibleLocationFinder.computeStartingLocationAccess(false, null);
@@ -750,18 +771,26 @@ public class Main {
             if(ShopRandomizationEnum.EVERYTHING.equals(Settings.getShopRandomization())) {
                 ((EverythingShopRandomizer)shopRandomizer).placeGuaranteedWeights(random);
             }
-            if(Settings.isRandomizeForbiddenTreasure()) {
+            if(Settings.isRandomizeForbiddenTreasure()
+                    && !(Settings.getItemAccessibility() == ItemAccessibility.GUARANTEED && Settings.isHTFullRandom())) {
+                // Full random can put a progression item in the bathing suit
+                // before the assumed fill has a say. That item may be required
+                // to reach the suit. Let the fill choose the spot instead.
                 itemRandomizer.placeForbiddenTreasureItem(random);
             }
             shopRandomizer.determineItemTypes(random);
-            itemRandomizer.placeChestOnlyItems(random);
+            if(Settings.getItemAccessibility() != ItemAccessibility.GUARANTEED) {
+                itemRandomizer.placeChestOnlyItems(random);
+            }
             accessChecker.determineCursedChests(random);
 
-            if(!itemRandomizer.placeNoRequirementItems(new ArrayList<>(initiallyAccessibleItems), random)) {
-                continue;
+            if(Settings.getItemAccessibility() == ItemAccessibility.GUARANTEED) {
+                if(!itemRandomizer.placeItemsAssumed(random, startingNodes, initiallyAccessibleItems, attempt)) {
+                    continue;
+                }
             }
-
-            if(!itemRandomizer.placeAllItems(random)) {
+            else if(!itemRandomizer.placeNoRequirementItems(new ArrayList<>(initiallyAccessibleItems), random)
+                    || !itemRandomizer.placeAllItems(random)) {
                 continue;
             }
             itemRandomizer.placeSubweaponPotContents(random);
@@ -804,10 +833,10 @@ public class Main {
 
                     if (ankhJewelLock) {
                         if(Settings.isGenerationComplete(attempt)) {
-                            FileUtils.log(String.format("Detected ankh jewel lock on attempt %s, but validation is skipped. Generating seed anyway.", attempt));
+                            FileUtils.logFlush(String.format("Detected ankh jewel lock on attempt %s, but validation is skipped. Generating seed anyway.", attempt));
                         }
                         else {
-                            FileUtils.log(String.format("Detected ankh jewel lock on attempt %s. Re-shuffling items.", attempt));
+                            FileUtils.logFlush(String.format("Detected ankh jewel lock on attempt %s. Re-shuffling items.", attempt));
                             continue;
                         }
                     }
@@ -823,6 +852,11 @@ public class Main {
 
                 FileUtils.log(String.format("Successful attempt %s.", attempt));
                 FileUtils.flush();
+                if(Boolean.getBoolean("lmr.stopAfterLogic")) {
+                    FileUtils.logFlush("Logic-only success on attempt " + attempt + ".");
+                    dialog.setSafeClose(true);
+                    return;
+                }
 
                 MoneyChecker moneyChecker;
                 if(Settings.isRandomizeTransitionGates()) {

@@ -32,7 +32,7 @@ public final class Settings {
     private boolean automaticHardmode;
     private boolean coinChestGraphics;
     private boolean requireSoftwareComboForKeyFairy;
-    private boolean requireFullAccess;
+    private ItemAccessibility itemAccessibility = ItemAccessibility.NO_GUARANTEE;
     private boolean requireIceCapeForLava;
     private boolean requireFlaresForExtinction;
     private boolean randomizeXmailer;
@@ -106,7 +106,6 @@ public final class Settings {
         language = "en";
 
         requireSoftwareComboForKeyFairy = true;
-        requireFullAccess = false;
         requireIceCapeForLava = true;
         requireFlaresForExtinction = true;
         randomizeXmailer = true;
@@ -308,15 +307,42 @@ public final class Settings {
         singleton.requireSoftwareComboForKeyFairy = requireSoftwareComboForKeyFairy;
     }
 
+    public static ItemAccessibility getItemAccessibility() {
+        return singleton.itemAccessibility;
+    }
+
+    public static void setItemAccessibility(ItemAccessibility itemAccessibility, boolean update) {
+        if(update && itemAccessibility != singleton.itemAccessibility) {
+            singleton.changed = true;
+        }
+        singleton.itemAccessibility = itemAccessibility;
+    }
+
+    public static boolean setItemAccessibility(String itemAccessibility, boolean update) {
+        if(itemAccessibility == null) {
+            return false;
+        }
+        try {
+            setItemAccessibility(ItemAccessibility.valueOf(itemAccessibility.trim()), update);
+            return true;
+        }
+        catch(IllegalArgumentException ex) {
+            FileUtils.logFlush("Unknown itemAccessibility value \"" + itemAccessibility.trim()
+                    + "\". Keeping " + singleton.itemAccessibility + ".");
+            return false;
+        }
+    }
+
+    /**
+     * True when every location has to be reachable. Legacy placement can still
+     * turn the check off for a single attempt after random items are removed.
+     */
     public static boolean isRequireFullAccess() {
-        return singleton.requireFullAccess;
+        return singleton.itemAccessibility != ItemAccessibility.NO_GUARANTEE;
     }
 
     public static void setRequireFullAccess(boolean requireFullAccess, boolean update) {
-        if(update && requireFullAccess != singleton.requireFullAccess) {
-            singleton.changed = true;
-        }
-        singleton.requireFullAccess = requireFullAccess;
+        setItemAccessibility(requireFullAccess ? ItemAccessibility.LEGACY : ItemAccessibility.NO_GUARANTEE, update);
     }
 
     public static boolean isRequireIceCapeForLava() {
@@ -1061,7 +1087,7 @@ public final class Settings {
         booleanSettings |= processBooleanFlag.apply(singleton.randomizeBacksideDoors, 20);
         booleanSettings |= processBooleanFlag.apply(singleton.ushumgalluAssist, 19);
         booleanSettings |= processBooleanFlag.apply(singleton.allowSubweaponStart, 18);
-        booleanSettings |= processBooleanFlag.apply(singleton.requireFullAccess, 17);
+        booleanSettings |= processBooleanFlag.apply(isRequireFullAccess(), 17);
         booleanSettings |= processBooleanFlag.apply(singleton.randomizeDracuetShop, 16);
         booleanSettings |= processBooleanFlag.apply(singleton.randomizeXmailer, 15);
         booleanSettings |= processBooleanFlag.apply(singleton.htFullRandom, 14);
@@ -1103,7 +1129,7 @@ public final class Settings {
         booleanSettings2 |= processBooleanFlag.apply(singleton.bossCheckpoints, 7);
         booleanSettings2 |= processBooleanFlag.apply(singleton.screenshakeDisabled, 6);
         booleanSettings2 |= processBooleanFlag.apply(false, 5); // todo: put something else here
-        booleanSettings2 |= processBooleanFlag.apply(false, 4); // todo: put something else here
+        booleanSettings2 |= processBooleanFlag.apply(singleton.itemAccessibility == ItemAccessibility.GUARANTEED, 4);
         booleanSettings2 |= processBooleanFlag.apply(singleton.randomizeGraphics, 3);
         booleanSettings2 |= processBooleanFlag.apply(singleton.randomizeEnemies, 2);
         booleanSettings2 |= processBooleanFlag.apply(singleton.randomizeBosses, 1);
@@ -1160,7 +1186,8 @@ public final class Settings {
         singleton.randomizeBacksideDoors = getBoolFlagFromInt.apply(booleanSettingsFlag, 20);
         singleton.ushumgalluAssist = getBoolFlagFromInt.apply(booleanSettingsFlag, 19);
         singleton.allowSubweaponStart = getBoolFlagFromInt.apply(booleanSettingsFlag, 18);
-        singleton.requireFullAccess = getBoolFlagFromInt.apply(booleanSettingsFlag, 17);
+        // Bit 17 is the old "require all locations" checkbox. Bit 4 of the second
+        // flag selects guaranteed placement. Older strings leave bit 4 clear.
         singleton.randomizeDracuetShop = getBoolFlagFromInt.apply(booleanSettingsFlag, 16);
         singleton.randomizeXmailer = getBoolFlagFromInt.apply(booleanSettingsFlag, 15);
         singleton.htFullRandom = getBoolFlagFromInt.apply(booleanSettingsFlag, 14);
@@ -1194,11 +1221,19 @@ public final class Settings {
         singleton.bossCheckpoints = getBoolFlagFromInt.apply(booleanSettingsFlag2, 7);
         singleton.screenshakeDisabled = getBoolFlagFromInt.apply(booleanSettingsFlag2, 6);
         // todo: put something else here - getBoolFlagFromInt.apply(booleanSettingsFlag2, 5);
-        // todo: put something else here - getBoolFlagFromInt.apply(booleanSettingsFlag2, 4);
         singleton.randomizeGraphics = getBoolFlagFromInt.apply(booleanSettingsFlag2, 3);
         singleton.randomizeEnemies = getBoolFlagFromInt.apply(booleanSettingsFlag2, 2);
         singleton.randomizeBosses = getBoolFlagFromInt.apply(booleanSettingsFlag2, 1);
         singleton.randomizeStartingLocation = getBoolFlagFromInt.apply(booleanSettingsFlag2, 0);
+        if(getBoolFlagFromInt.apply(booleanSettingsFlag2, 4)) {
+            singleton.itemAccessibility = ItemAccessibility.GUARANTEED;
+        }
+        else if(getBoolFlagFromInt.apply(booleanSettingsFlag, 17)) {
+            singleton.itemAccessibility = ItemAccessibility.LEGACY;
+        }
+        else {
+            singleton.itemAccessibility = ItemAccessibility.NO_GUARANTEE;
+        }
 
         setStartingSeed(seed);
         setEnabledGlitches((List<String>) glitches, true);

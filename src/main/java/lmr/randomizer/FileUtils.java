@@ -528,6 +528,8 @@ public class FileUtils {
         List<String> enabledDamageBoosts = new ArrayList<>();
         Set<String> initiallyAvailableItems = new HashSet<>();
         Set<String> startingItems = new HashSet<>();
+        Boolean legacyRequireFullAccess = null;
+        boolean loadedItemAccessibility = false;
         while((line = reader.readLine()) != null) {
             if(line.startsWith("randomization.")) {
                 settingAndValue = line.replace("randomization.", "").split("=");
@@ -565,8 +567,11 @@ public class FileUtils {
             else if(line.startsWith("requireSoftwareComboForKeyFairy")) {
                 Settings.setRequireSoftwareComboForKeyFairy(Boolean.valueOf(line.split("=")[1]), false);
             }
+            else if(line.startsWith("itemAccessibility")) {
+                loadedItemAccessibility = Settings.setItemAccessibility(line.split("=", 2)[1], false);
+            }
             else if(line.startsWith("requireFullAccess")) {
-                Settings.setRequireFullAccess(Boolean.valueOf(line.split("=")[1]), false);
+                legacyRequireFullAccess = Boolean.valueOf(line.split("=", 2)[1].trim());
             }
             else if(line.startsWith("requireIceCapeForLava")) {
                 Settings.setRequireIceCapeForLava(Boolean.valueOf(line.split("=")[1]), false);
@@ -707,6 +712,9 @@ public class FileUtils {
         Settings.setEnabledDamageBoosts(enabledDamageBoosts, false);
         Settings.setInitiallyAccessibleItems(initiallyAvailableItems, false);
         Settings.setStartingItems(startingItems, false);
+        if(!loadedItemAccessibility && legacyRequireFullAccess != null) {
+            Settings.setRequireFullAccess(legacyRequireFullAccess, false);
+        }
         return true;
     }
 
@@ -749,6 +757,9 @@ public class FileUtils {
         writer.newLine();
 
         writer.write(String.format("requireSoftwareComboForKeyFairy=%s", Settings.isRequireSoftwareComboForKeyFairy()));
+        writer.newLine();
+
+        writer.write(String.format("itemAccessibility=%s", Settings.getItemAccessibility().name()));
         writer.newLine();
 
         writer.write(String.format("requireFullAccess=%s", Settings.isRequireFullAccess()));

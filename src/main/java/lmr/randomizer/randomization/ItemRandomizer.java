@@ -1,6 +1,7 @@
 package lmr.randomizer.randomization;
 
 import lmr.randomizer.DataFromFile;
+import lmr.randomizer.FileUtils;
 import lmr.randomizer.HolidaySettings;
 import lmr.randomizer.Settings;
 import lmr.randomizer.Translations;
@@ -29,6 +30,10 @@ public class ItemRandomizer {
 
     private ShopRandomizer shopRandomizer;
     private AccessChecker accessChecker;
+
+    // Rebuilt for each guaranteed fill. candidateLocations asks this on every item.
+    private Set<String> chestOnlyItems = Collections.emptySet();
+    private Set<String> chestOnlyLocations = Collections.emptySet();
 
     public ItemRandomizer() {
         unplacedItems = new ArrayList<>(DataFromFile.getAllPlaceableItems());
@@ -253,6 +258,428 @@ public class ItemRandomizer {
 
         shopRandomizer.updateNeburShop();
         return true;
+    }
+
+    /**
+     * Assumed fill, in the same sense as LTTP fill_restrictive. Every other
+     * unplaced progression item counts as already owned. The item being placed
+     * does not. It goes in a random spot the walk can reach without it, so it
+     * cannot sit behind itself. Ankh jewels use that rule: the walk stops when
+     * it cannot pay for a boss, which keeps a jewel out of a chest that needed
+     * that jewel. The Bronze Mirror and the four seals are progression items,
+     * because doors and seal walls open from them. Junk fills only spots that
+     * walk could already reach. A spot the walk did not reach is a lock-out,
+     * so the attempt stops instead of hiding an item there.
+     */
+    public boolean placeItemsAssumed(Random random, List<String> startingNodes, Collection<String> initiallyAccessible, int attempt) {
+        if(DataFromFile.getCustomPlacementData().isCustomOnlyMode()) {
+            shopRandomizer.updateNeburShop();
+            return true;
+        }
+        chestOnlyItems = new HashSet<>(getUnplacedChestOnlyItems());
+        chestOnlyLocations = new HashSet<>(getPossibleChestOnlyItemLocations());
+
+        Set<String> heldBack = new HashSet<>(initiallyAccessible);
+        heldBack.removeAll(Settings.getStartingItemsIncludingCustom());
+        heldBack.retainAll(unplacedItems);
+
+        List<String> countItems = new ArrayList<>();
+        List<String> progressionItems = new ArrayList<>();
+        List<String> junkItems = new ArrayList<>();
+        List<String> heldItems = new ArrayList<>();
+        for(String item : unplacedItems) {
+            if(heldBack.contains(item)) {
+                heldItems.add(item);
+            }
+            else if(item.startsWith("Coin:") || item.startsWith("Trap:") || isJunk(item)) {
+                junkItems.add(item);
+            }
+            else if(isCountGate(item)) {
+                countItems.add(item);
+            }
+            else {
+                progressionItems.add(item);
+            }
+        }
+        Collections.shuffle(heldItems, random);
+        Collections.shuffle(junkItems, random);
+
+        // Sphere 0 is computed before any randomized item is placed. A later
+        // walk would collect items already sitting in those chests and let a
+        // requested starting item land deeper in the ruins.
+        if(!placeHeldInSphereZero(heldItems, random, startingNodes, attempt)) {
+            return false;
+        }
+        // Sphere 0 items are already in their chests. Later walks clone the
+        // starting-node state and pick up anything placed into a spot that
+        // snapshot had already reached.
+        accessChecker.preparePlacementBase(startingNodes);
+
+        // Jewels and orbs are shuffled in with everything else. Keeping them
+        // at the front of this list placed them last, because placement pops
+        // from the end, and then several jewels left the assumed set together.
+        List<String> logicItems = new ArrayList<>(countItems);
+        logicItems.addAll(progressionItems);
+        Collections.shuffle(logicItems, random);
+        if(!placeByAssumingOthers(logicItems, random, startingNodes, attempt)) {
+            return false;
+        }
+
+        // Junk does not open chests or shops. Every spot still open has to be
+        // reachable with the progression that was just placed.
+        Set<String> reachableJunk = reachableSlots(accessChecker.exploreAssuming(startingNodes, Collections.<String>emptyList()));
+        if(!openSpotsAreReachable(reachableJunk, attempt)) {
+            return false;
+        }
+
+        if(!fillNamedSlot(DataFromFile.ESCAPE_CHEST_NAME, junkItems, random, attempt)) {
+            return false;
+        }
+        for(String scan : DataFromFile.SNAPSHOTS_SCAN_LOCATIONS) {
+            if(!fillNamedSlot(scan, junkItems, random, attempt)) {
+                return false;
+            }
+        }
+        if(!fillNamedSlot("Shop 2 Alt (Surface) Item 1", junkItems, random, attempt)) {
+            return false;
+        }
+
+        Map<String, Integer> legalCount = new HashMap<>();
+        for(String item : junkItems) {
+            legalCount.put(item, candidateLocations(item, reachableJunk).size());
+        }
+        // Shuffle already randomized ties. The sort is stable, so equal counts stay in that order.
+        // Fewest reachable legal spots first, so a trap is not left without a chest.
+        junkItems.sort(Comparator.comparingInt(legalCount::get));
+        if(!placeJunkLayer(junkItems, random, reachableJunk, startingNodes, attempt, "junk")) {
+            return false;
+        }
+        if(!unplacedItems.isEmpty()) {
+            FileUtils.logFlush("Attempt " + attempt + ": guaranteed fill finished with unplaced items " + unplacedItems);
+            return false;
+        }
+
+        shopRandomizer.updateNeburShop();
+        FileUtils.logFlush("Attempt " + attempt + ": guaranteed fill placed every item. Checking the seed.");
+        return true;
+    }
+
+    private boolean isCountGate(String item) {
+        return item.contains("Ankh Jewel") || item.contains("Sacred Orb (");
+    }
+
+    /**
+     * Places progression items one at a time. The other unplaced progression
+     * items are assumed owned. A spot counts only when the walk reaches it
+     * without the item being placed. Items the player asked to find at the
+     * start are already in Sphere 0, so the walk collects them from there.
+     */
+    private boolean placeByAssumingOthers(List<String> items, Random random, List<String> startingNodes, int attempt) {
+        List<String> remaining = new ArrayList<>(items);
+        int placedCount = 0;
+        int total = items.size();
+        while(!remaining.isEmpty()) {
+            int index = remaining.size() - 1;
+            String item = remaining.get(index);
+            List<String> assumed = assumedExcept(remaining, index);
+            AccessChecker.AssumedReach reached = accessChecker.exploreAssuming(startingNodes, assumed);
+            Set<String> reachable = reachableSlots(reached);
+            List<String> candidates = candidateLocations(item, reachable);
+            if(candidates.isEmpty()) {
+                logCouldNotPlace(attempt, "logic item " + (placedCount + 1) + " of " + total, item, reachable, reached);
+                FileUtils.log("  Items still waiting: " + remaining);
+                FileUtils.flush();
+                return false;
+            }
+            placeAt(item, candidates.get(random.nextInt(candidates.size())));
+            remaining.remove(index);
+            placedCount++;
+        }
+        return true;
+    }
+
+    private List<String> assumedExcept(List<String> remaining, int skip) {
+        List<String> assumed = new ArrayList<>(remaining.size());
+        for(int i = 0; i < remaining.size(); i++) {
+            if(i != skip && grantsAccessWhenFound(remaining.get(i))) {
+                assumed.add(remaining.get(i));
+            }
+        }
+        return assumed;
+    }
+
+    /**
+     * Items the player asked to find with nothing else. The sphere is the
+     * locations reachable before any randomized item has been placed, and
+     * every one of these items uses that same set.
+     */
+    private boolean placeHeldInSphereZero(List<String> heldItems, Random random, List<String> startingNodes, int attempt) {
+        if(heldItems.isEmpty()) {
+            return true;
+        }
+        AccessChecker.AssumedReach reached = accessChecker.exploreAssuming(startingNodes, Collections.<String>emptyList());
+        Set<String> sphere = reachableSlots(reached);
+        Set<String> used = new HashSet<>();
+        int index = 0;
+        for(String item : heldItems) {
+            index++;
+            List<String> candidates = new ArrayList<>();
+            for(String location : candidateLocations(item, sphere)) {
+                if(!used.contains(location)) {
+                    candidates.add(location);
+                }
+            }
+            if(candidates.isEmpty()) {
+                logCouldNotPlace(attempt, "initially accessible item " + index + " of " + heldItems.size(),
+                        item, sphere, reached);
+                return false;
+            }
+            String location = candidates.get(random.nextInt(candidates.size()));
+            placeAt(item, location);
+            used.add(location);
+        }
+        return true;
+    }
+
+
+    /**
+     * True when collecting the item never opens a location and the win condition
+     * does not ask for it. Removed items count, because this seed does not give
+     * them to the player. Ankh jewels and sacred orbs count as real items even
+     * though the graph stores the running total instead of the individual name.
+     */
+    public boolean isJunk(String item) {
+        if(item == null) {
+            return false;
+        }
+        if(item.startsWith("Coin:") || item.startsWith("Trap:")) {
+            return true;
+        }
+        if(!grantsAccessWhenFound(item)) {
+            return true;
+        }
+        if(item.contains("Ankh Jewel") || item.contains("Sacred Orb (")) {
+            return false;
+        }
+        if(DataFromFile.getWinRequirements().contains(item)) {
+            return false;
+        }
+        if(opensDoorsOrSeals(item)) {
+            return false;
+        }
+        // Cursed chests add Mulana Talisman to the live requirement map only.
+        // The static lists never name it, so a list-only test treats it as junk
+        // and no progression item can be placed in a cursed chest.
+        List<String> cursedChests = Settings.getCurrentCursedChests();
+        if("Mulana Talisman".equals(item) && cursedChests != null && !cursedChests.isEmpty()) {
+            return false;
+        }
+        Set<String> requirements = DataFromFile.getMapOfRequirementsToNodeNameObject().keySet();
+        return !requirements.contains(item);
+    }
+
+    /**
+     * Backside doors open when the walk sees the Bronze Mirror, and seal walls
+     * open when it sees a seal. Those names are not stored on the static
+     * requirement lists. AccessChecker.computeAccessibleNodes handles them
+     * itself, so a list-only junk test would leave them in an unreached chest.
+     */
+    private boolean opensDoorsOrSeals(String item) {
+        return "Bronze Mirror".equals(item)
+                || "Origin Seal".equals(item)
+                || "Birth Seal".equals(item)
+                || "Life Seal".equals(item)
+                || "Death Seal".equals(item);
+    }
+
+    /**
+     * Junk cannot open a chest or a shop. If any spot is still empty and the
+     * walk did not reach it, the player can never enter it.
+     */
+    private boolean openSpotsAreReachable(Set<String> reachable, int attempt) {
+        List<String> locked = new ArrayList<>();
+        for(String location : unassignedNonShopItemLocations) {
+            if(!reachable.contains(location)) {
+                locked.add(location);
+            }
+        }
+        for(String location : shopRandomizer.getUnassignedShopItemLocations()) {
+            if(!reachable.contains(location)) {
+                locked.add(location);
+            }
+        }
+        if(locked.isEmpty()) {
+            return true;
+        }
+        FileUtils.logFlush("Attempt " + attempt + ": " + locked.size() + " locations are locked after progression. First: " + locked.get(0));
+        if(locked.size() > 1) {
+            int sample = Math.min(locked.size(), 8);
+            FileUtils.log("  Also locked: " + locked.subList(1, sample));
+        }
+        return false;
+    }
+
+    /**
+     * A slot that accepts only some of the leftover items. Filled before the
+     * general junk pass so a coin cannot take the last chest a trap can use,
+     * and so the escape chest still has a legal item when the rest of the
+     * junk is placed.
+     */
+    private boolean fillNamedSlot(String location, List<String> junkItems, Random random, int attempt) {
+        boolean open = unassignedNonShopItemLocations.contains(location)
+                || shopRandomizer.getUnassignedShopItemLocations().contains(location);
+        if(!open) {
+            return true;
+        }
+        List<String> fits = new ArrayList<>();
+        for(String item : junkItems) {
+            if(accessChecker.validRequirements(item, location)) {
+                fits.add(item);
+            }
+        }
+        if(fits.isEmpty()) {
+            FileUtils.logFlush("Attempt " + attempt + ": no leftover item can go in " + location + ".");
+            return false;
+        }
+        String item = fits.get(random.nextInt(fits.size()));
+        placeAt(item, location);
+        junkItems.remove(item);
+        return true;
+    }
+
+    /**
+     * Puts junk into spots the walk reached. {@code prefer} is that set.
+     * There is no second pass over spots the walk did not reach.
+     */
+    private boolean placeJunkLayer(List<String> items, Random random, Set<String> prefer, List<String> startingNodes,
+                                   int attempt, String layer) {
+        int index = 0;
+        for(String item : items) {
+            index++;
+            if(!placeOneJunk(item, random, prefer, startingNodes, attempt, layer + " " + index + " of " + items.size())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean placeOneJunk(String item, Random random, Set<String> prefer, List<String> startingNodes,
+                                 int attempt, String phase) {
+        List<String> candidates = candidateLocations(item, prefer);
+        if(candidates.isEmpty()) {
+            AccessChecker.AssumedReach reached = accessChecker.exploreAssuming(startingNodes, Collections.<String>emptyList());
+            logCouldNotPlace(attempt, phase, item, reachableSlots(reached), reached);
+            return false;
+        }
+        placeAt(item, candidates.get(random.nextInt(candidates.size())));
+        return true;
+    }
+
+    private void logCouldNotPlace(int attempt, String phase, String item, Set<String> reachable, AccessChecker.AssumedReach reached) {
+        int legal = 0;
+        int legalUnreached = 0;
+        int illegal = 0;
+        List<String> unreachedSample = new ArrayList<>();
+        List<String> illegalSample = new ArrayList<>();
+        List<String> openSpots = new ArrayList<>(unassignedNonShopItemLocations);
+        openSpots.addAll(shopRandomizer.getUnassignedShopItemLocations());
+        for(String location : openSpots) {
+            if(accessChecker.validRequirements(item, location)) {
+                legal++;
+                if(!reachable.contains(location)) {
+                    legalUnreached++;
+                    if(unreachedSample.size() < 8) {
+                        unreachedSample.add(location);
+                    }
+                }
+            }
+            else {
+                illegal++;
+                if(illegalSample.size() < 8) {
+                    illegalSample.add(location);
+                }
+            }
+        }
+        FileUtils.logFlush("Attempt " + attempt + ": assumed fill could not place " + item + " during " + phase + ".");
+        FileUtils.log("  Open non-shop spots: " + unassignedNonShopItemLocations.size()
+                + ". Open shop slots: " + shopRandomizer.getUnassignedShopItemLocations().size()
+                + ". Spots this item is allowed in: " + legal
+                + ", of which the search did not reach: " + legalUnreached + ".");
+        if(!unreachedSample.isEmpty()) {
+            FileUtils.log("  Allowed but not reached: " + unreachedSample);
+        }
+        if(legal == 0 && !illegalSample.isEmpty()) {
+            FileUtils.log("  Sample of open spots that reject this item: " + illegalSample);
+        }
+        FileUtils.log("  Search reached " + reached.emptyItemLocations.size() + " empty item locations and shops " + reached.shops + ".");
+        FileUtils.log("  Ankh jewels accessible " + reached.accessibleJewels + ", collected " + reached.collectedJewels
+                + ", bosses still waiting " + reached.bossesWaiting
+                + ", search stopped on a jewel lock: " + reached.jewelLock + ".");
+        FileUtils.flush();
+    }
+
+    private boolean grantsAccessWhenFound(String item) {
+        if(item.startsWith("Coin:") || item.startsWith("Trap:")) {
+            return false;
+        }
+        if("Whip".equals(item) && !"Whip".equals(Settings.getCurrentStartingWeapon())) {
+            return false;
+        }
+        if(Settings.getCurrentRemovedItems().contains(item) || Settings.getRemovedItems().contains(item)) {
+            return false;
+        }
+        return !isRemovedMap(item);
+    }
+
+    private Set<String> reachableSlots(AccessChecker.AssumedReach reach) {
+        Set<String> slots = new HashSet<>(reach.emptyItemLocations);
+        for(String slot : shopRandomizer.getUnassignedShopItemLocations()) {
+            int end = slot.indexOf(')');
+            if(end >= 0 && reach.shops.contains(slot.substring(0, end + 1))) {
+                slots.add(slot);
+            }
+        }
+        return slots;
+    }
+
+    private List<String> candidateLocations(String item, Set<String> allowed) {
+        List<String> candidates = new ArrayList<>();
+        boolean chestOnly = chestOnlyItems.contains(item);
+        for(String location : unassignedNonShopItemLocations) {
+            if(allowed != null && !allowed.contains(location)) {
+                continue;
+            }
+            if(chestOnly && !chestOnlyLocations.contains(location)) {
+                continue;
+            }
+            if(accessChecker.validRequirements(item, location)) {
+                candidates.add(location);
+            }
+        }
+        if(!chestOnly) {
+            for(String location : shopRandomizer.getUnassignedShopItemLocations()) {
+                if(allowed != null && !allowed.contains(location)) {
+                    continue;
+                }
+                if(accessChecker.validRequirements(item, location)) {
+                    candidates.add(location);
+                }
+            }
+        }
+        return candidates;
+    }
+
+    private void placeAt(String item, String location) {
+        if(location.contains(" Item ")) {
+            shopRandomizer.placeItemAt(item, location);
+        }
+        else {
+            mapOfItemLocationToItem.put(location, item);
+            unassignedNonShopItemLocations.remove(location);
+        }
+        unplacedItems.remove(item);
+        chestOnlyItems.remove(item);
+        chestOnlyLocations.remove(location);
     }
 
     public void placeSubweaponPotContents(Random random) {

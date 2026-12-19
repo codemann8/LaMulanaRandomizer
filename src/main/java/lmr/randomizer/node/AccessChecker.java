@@ -2,6 +2,7 @@ package lmr.randomizer.node;
 
 import lmr.randomizer.DataFromFile;
 import lmr.randomizer.HolidaySettings;
+import lmr.randomizer.ItemAccessibility;
 import lmr.randomizer.randomization.*;
 import lmr.randomizer.FileUtils;
 import lmr.randomizer.Settings;
@@ -19,7 +20,8 @@ public class AccessChecker {
 
     private Set<String> accessedNodes = new HashSet<>();
 
-    private List<String> queuedUpdates = new ArrayList<>();
+    // Insertion order, with O(1) contains and remove. The walk always takes the oldest entry.
+    private Set<String> queuedUpdates = new LinkedHashSet<>();
     private Set<String> accessibleBossNodes = new HashSet<>();
 
     private List<String> nodesToDelay;
@@ -36,6 +38,34 @@ public class AccessChecker {
     private int numberOfAccessibleSacredOrbs;
     private int bossesDefeated;
 
+    // Set on the copy used by assumed fill. Empty item locations are candidates
+    // instead of errors, and reached shops are recorded so their open slots can be filled.
+    private boolean recordingEmptyLocations;
+    private Set<String> reachedEmptyItemLocations = new HashSet<>();
+    private Set<String> reachedShops = new HashSet<>();
+
+    public static final class AssumedReach {
+        public final Set<String> emptyItemLocations;
+        public final Set<String> shops;
+        public final Set<String> collected;
+        public final boolean jewelLock;
+        public final int accessibleJewels;
+        public final int collectedJewels;
+        public final Set<String> bossesWaiting;
+
+        public AssumedReach(Set<String> emptyItemLocations, Set<String> shops,
+                            Set<String> collected, boolean jewelLock, int accessibleJewels, int collectedJewels,
+                            Set<String> bossesWaiting) {
+            this.emptyItemLocations = emptyItemLocations;
+            this.shops = shops;
+            this.collected = collected;
+            this.jewelLock = jewelLock;
+            this.accessibleJewels = accessibleJewels;
+            this.collectedJewels = collectedJewels;
+            this.bossesWaiting = bossesWaiting;
+        }
+    }
+
     public AccessChecker() {
         mapOfNodeNameToRequirementsObject = copyRequirementsMap(DataFromFile.getMapOfNodeNameToRequirementsObject());
         mapOfRequirementsToNodeNameObject = copyNodeNameMap(DataFromFile.getMapOfRequirementsToNodeNameObject());
@@ -44,7 +74,9 @@ public class AccessChecker {
 
     public AccessChecker(AccessChecker accessChecker, boolean copyAll) {
         this.mapOfNodeNameToRequirementsObject = copyRequirementsMap(accessChecker.mapOfNodeNameToRequirementsObject);
-        this.mapOfRequirementsToNodeNameObject = copyNodeNameMap(accessChecker.mapOfRequirementsToNodeNameObject);
+        // The reverse index is not modified by a walk. determineCursedChests
+        // updates it before placement, and every later walk only reads it.
+        this.mapOfRequirementsToNodeNameObject = accessChecker.mapOfRequirementsToNodeNameObject;
         this.itemRandomizer = copyAll ? new ItemRandomizer(accessChecker.itemRandomizer) : accessChecker.itemRandomizer;
         this.shopRandomizer = copyAll ? accessChecker.shopRandomizer.copy() : accessChecker.shopRandomizer;
         this.sealRandomizer = accessChecker.sealRandomizer;
@@ -56,7 +88,15 @@ public class AccessChecker {
         this.bossesDefeated = accessChecker.bossesDefeated;
         this.numberOfAccessibleAnkhJewels = accessChecker.numberOfAccessibleAnkhJewels;
         this.numberOfCollectedAnkhJewels = accessChecker.numberOfCollectedAnkhJewels;
+        // A starting Sacred Orb is collected while the placement snapshot is
+        // built. Leaving this at 0 makes every later walk count that orb again
+        // from zero, so "Sacred Orb: N" gates stay closed.
+        this.numberOfAccessibleSacredOrbs = accessChecker.numberOfAccessibleSacredOrbs;
         this.nodesToDelay = new ArrayList<>(accessChecker.nodesToDelay);
+        this.recordingEmptyLocations = accessChecker.recordingEmptyLocations;
+        this.queuedUpdates = new LinkedHashSet<>(accessChecker.queuedUpdates);
+        this.reachedEmptyItemLocations = new HashSet<>(accessChecker.reachedEmptyItemLocations);
+        this.reachedShops = new HashSet<>(accessChecker.reachedShops);
     }
 
     public void determineCursedChests(Random random) {
@@ -111,19 +151,27 @@ public class AccessChecker {
         return copyMap;
     }
 
-    public List<String> getQueuedUpdates() {
+    public Collection<String> getQueuedUpdates() {
         return queuedUpdates;
     }
 
+    private static String attemptLabel(Integer attemptNumber) {
+        // The jewel-lock test calls this with no attempt number. A real validation pass has one.
+        return attemptNumber == null ? "Jewel-lock test" : ("Attempt " + attemptNumber);
+    }
+
     public boolean isSuccess(Integer attemptNumber) {
-        if(isRequireFullAccess()) {
+        if(requireEveryLocation()) {
             if(mapOfNodeNameToRequirementsObject.isEmpty()) {
                 return true;
             }
 
             for(String requiredItem : DataFromFile.getWinRequirements()) {
                 if(!accessedNodes.contains(requiredItem)) {
-                    FileUtils.log("Win requirement not accessible: " + requiredItem + ", accessed nodes = " + accessedNodes.size());
+                    if(recordingEmptyLocations) {
+                        return false;
+                    }
+                    FileUtils.logFlush(attemptLabel(attemptNumber) + ": Win requirement not accessible: " + requiredItem + ", accessed nodes = " + accessedNodes.size());
                     if(accessedNodes.size() > 500 || Settings.isDetailedLoggingAttempt(attemptNumber)) {
                         List<String> defeatedBosses = new ArrayList<>();
                         for(String bossDefeat : DataFromFile.GUARDIAN_DEFEATED_EVENTS) {
@@ -153,15 +201,32 @@ public class AccessChecker {
                     continue;
                 }
                 else if(NodeType.ITEM_LOCATION.equals(nodeType)) {
-                    if(DataFromFile.ESCAPE_CHEST_NAME.equals(nodeName)) {
+                    // Legacy still ignores the escape chest, coins, traps, and starting items.
+                    // All locations reachable does not: a chest the walk never enters is a lock-out.
+                    if(Settings.getItemAccessibility() != ItemAccessibility.GUARANTEED
+                            && DataFromFile.ESCAPE_CHEST_NAME.equals(nodeName)) {
                         continue;
                     }
                     String item = itemRandomizer.getItem(nodeName);
-                    if(item.startsWith("Coin:") || item.startsWith("Trap:") || Settings.getStartingItemsIncludingCustom().contains(item)) {
+                    if(item == null) {
+                        if(recordingEmptyLocations) {
+                            return false;
+                        }
+                        FileUtils.logFlush(attemptLabel(attemptNumber) + ": Inaccessible node detected: " + nodeName + " (empty), accessed nodes = " + accessedNodes.size());
+                        return false;
+                    }
+                    if(Settings.getItemAccessibility() != ItemAccessibility.GUARANTEED
+                            && (item.startsWith("Coin:") || item.startsWith("Trap:") || Settings.getStartingItemsIncludingCustom().contains(item))) {
                         continue;
                     }
                 }
-                FileUtils.log("Inaccessible node detected: " + nodeName + " containing " + itemRandomizer.getItem(nodeName) + ", accessed nodes = " + accessedNodes.size());
+                if(recordingEmptyLocations) {
+                    return false;
+                }
+                String contents = NodeType.SHOP.equals(nodeType)
+                        ? shopRandomizer.getShopItems(nodeName).toString()
+                        : itemRandomizer.getItem(nodeName);
+                FileUtils.logFlush(attemptLabel(attemptNumber) + ": Inaccessible node detected: " + nodeName + " containing " + contents + ", accessed nodes = " + accessedNodes.size());
                 if(accessedNodes.size() > 500 || Settings.isDetailedLoggingAttempt(attemptNumber)) {
                     List<String> logged = new ArrayList<>();
                     logAccess(nodeName, logged);
@@ -169,7 +234,9 @@ public class AccessChecker {
                 return false;
             }
             if(isEscapeSuccess()) {
-                FileUtils.log("Successful resolution found with accessed nodes = " + accessedNodes.size());
+                if(!recordingEmptyLocations) {
+                    FileUtils.log("Successful resolution found with accessed nodes = " + accessedNodes.size());
+                }
                 return true;
             }
             else {
@@ -178,7 +245,10 @@ public class AccessChecker {
         }
         for(String requiredItem : DataFromFile.getWinRequirements()) {
             if(!accessedNodes.contains(requiredItem)) {
-                FileUtils.log("Win requirement not accessible: " + requiredItem + ", accessed nodes = " + accessedNodes.size());
+                if(recordingEmptyLocations) {
+                    return false;
+                }
+                FileUtils.logFlush(attemptLabel(attemptNumber) + ": Win requirement not accessible: " + requiredItem + ", accessed nodes = " + accessedNodes.size());
                 if(accessedNodes.size() > 500 || Settings.isDetailedLoggingAttempt(attemptNumber)) {
                     List<String> defeatedBosses = new ArrayList<>();
                     for(String bossDefeat : DataFromFile.GUARDIAN_DEFEATED_EVENTS) {
@@ -197,7 +267,9 @@ public class AccessChecker {
             }
         }
         if(isEscapeSuccess()) {
-            FileUtils.log("Successful resolution found with accessed nodes = " + accessedNodes.size());
+            if(!recordingEmptyLocations) {
+                FileUtils.log("Successful resolution found with accessed nodes = " + accessedNodes.size());
+            }
             return true;
         }
         else {
@@ -638,9 +710,139 @@ public class AccessChecker {
 
     }
 
-    private boolean isRequireFullAccess() {
-        if(!Settings.isRequireFullAccess()) {
+    /**
+     * State after the starting location and starting nodes have been queued,
+     * before assumed items are added. Built once per attempt so later walks
+     * do not repeat that prefix.
+     */
+    private AccessChecker placementBase;
+
+    /**
+     * Walks the starting location and {@code startingNodes} once. Later
+     * {@link #exploreAssuming} clones this state and adds only the assumed items.
+     */
+    public void preparePlacementBase(List<String> startingNodes) {
+        placementBase = new AccessChecker(this, false);
+        placementBase.recordingEmptyLocations = true;
+        placementBase.computeStartingLocationAccess(true, null);
+        for(String startingNode : startingNodes) {
+            placementBase.computeAccessibleNodes(startingNode, true, null);
+        }
+    }
+
+    /**
+     * Walk from the start while treating {@code assumedItems} as already owned.
+     * Placed items are collected when their locations are reached. The returned
+     * sets are the empty item locations and shops that walk could reach.
+     */
+    public AssumedReach exploreAssuming(List<String> startingNodes, Collection<String> assumedItems) {
+        AccessChecker search;
+        if(placementBase != null) {
+            search = new AccessChecker(placementBase, false);
+            search.recordingEmptyLocations = true;
+            // The snapshot reached these while they were still empty. A later
+            // placement into one of them has to be collected on this walk.
+            collectItemsPlacedAfterSnapshot(search);
+        }
+        else {
+            search = new AccessChecker(this, false);
+            search.recordingEmptyLocations = true;
+            search.computeStartingLocationAccess(true, null);
+            for(String startingNode : startingNodes) {
+                search.computeAccessibleNodes(startingNode, true, null);
+            }
+        }
+        for(String assumedItem : assumedItems) {
+            if(!search.accessedNodes.contains(assumedItem) && !search.queuedUpdates.contains(assumedItem)) {
+                search.queuedUpdates.add(assumedItem);
+            }
+        }
+        search.drainPlacementSearch();
+        return new AssumedReach(search.reachedEmptyItemLocations, search.reachedShops,
+                search.accessedNodes, search.stoppedForJewelLock,
+                search.numberOfAccessibleAnkhJewels, search.numberOfCollectedAnkhJewels, search.accessibleBossNodes);
+    }
+
+    /**
+     * Queues items placed into locations or shops the snapshot had already
+     * reached. The snapshot removed those nodes, so the clone will not visit
+     * them again.
+     */
+    private void collectItemsPlacedAfterSnapshot(AccessChecker search) {
+        List<String> filled = new ArrayList<>();
+        for(String location : search.reachedEmptyItemLocations) {
+            String item = itemRandomizer.getItem(location);
+            if(item == null) {
+                continue;
+            }
+            filled.add(location);
+            queueFoundItem(search, item, false);
+        }
+        search.reachedEmptyItemLocations.removeAll(filled);
+        for(String shop : search.reachedShops) {
+            for(String shopItem : shopRandomizer.getShopItems(shop)) {
+                queueFoundItem(search, shopItem, true);
+            }
+        }
+    }
+
+    private void queueFoundItem(AccessChecker search, String item, boolean shop) {
+        if(item == null
+                || Settings.getRemovedItems().contains(item)
+                || Settings.getCurrentRemovedItems().contains(item)
+                || search.accessedNodes.contains(item)
+                || search.queuedUpdates.contains(item)) {
+            return;
+        }
+        if(HolidaySettings.isFools2020Mode()) {
+            if("Fake Silver Shield".equals(item)) {
+                search.queuedUpdates.add("Angel Shield");
+            }
+            else if(!"Silver Shield".equals(item) && !"Angel Shield".equals(item)
+                    && !(shop && "Lamp of Time".equals(item))) {
+                search.queuedUpdates.add(item);
+            }
+            return;
+        }
+        search.queuedUpdates.add(item);
+    }
+
+    private boolean stoppedForJewelLock;
+
+    private void drainPlacementSearch() {
+        if(Settings.isBossSpecificAnkhJewels()) {
+            while(!queuedUpdates.isEmpty()) {
+                computeAccessibleNodes(queuedUpdates.iterator().next(), true, null);
+            }
+            return;
+        }
+        if(queuedUpdates.isEmpty()) {
+            if(!updateForBosses()) {
+                stoppedForJewelLock = true;
+                return;
+            }
+        }
+        while(!queuedUpdates.isEmpty()) {
+            computeAccessibleNodes(queuedUpdates.iterator().next(), true, null);
+            if(queuedUpdates.isEmpty()) {
+                if(!isEnoughAnkhJewelsToDefeatAllAccessibleBosses()) {
+                    stoppedForJewelLock = true;
+                    return;
+                }
+                if(!updateForBosses()) {
+                    stoppedForJewelLock = true;
+                    return;
+                }
+            }
+        }
+    }
+
+    private boolean requireEveryLocation() {
+        if(Settings.getItemAccessibility() == ItemAccessibility.NO_GUARANTEE) {
             return false;
+        }
+        if(Settings.getItemAccessibility() == ItemAccessibility.GUARANTEED) {
+            return true;
         }
         if(Settings.getCurrentRemovedItems().size() == 1) {
             String removedItem = Settings.getCurrentRemovedItems().iterator().next();
@@ -674,8 +876,12 @@ public class AccessChecker {
     public void computeAccessibleNodes(String newState, boolean fullValidation, Integer attemptNumber) {
         String stateToUpdate = newState;
         if(fullValidation) {
-            FileUtils.logDetail("Checking progress for node " + newState, attemptNumber);
-            FileUtils.flush();
+            if(detailLog(attemptNumber)) {
+                FileUtils.logDetail("Checking progress for node " + newState, attemptNumber);
+            }
+            if(!recordingEmptyLocations) {
+                FileUtils.flush();
+            }
             stateToUpdate = checkState(stateToUpdate);
             if(stateToUpdate == null) {
                 return;
@@ -700,7 +906,9 @@ public class AccessChecker {
                 for(String nodeName : mapOfRequirementsToNodeNameObject.get(stateToUpdate)) {
                     node = mapOfNodeNameToRequirementsObject.get(nodeName);
                     if(node != null && node.updateRequirements(stateToUpdate)) {
-                        FileUtils.logDetail("Gained access to node " + nodeName + " after acquiring " + stateToUpdate, attemptNumber);
+                        if(detailLog(attemptNumber)) {
+                            FileUtils.logDetail("Gained access to node " + nodeName + " after acquiring " + stateToUpdate, attemptNumber);
+                        }
                         handleNodeAccess(nodeName, node.getType(), fullValidation, attemptNumber);
                         nodesToRemove.add(nodeName);
                     }
@@ -715,7 +923,9 @@ public class AccessChecker {
             for(String nodeName : mapOfNodeNameToRequirementsObject.keySet()) {
                 node = mapOfNodeNameToRequirementsObject.get(nodeName);
                 if(node.updateRequirements(stateToUpdate)) {
-                    FileUtils.logDetail("Gained access to node " + nodeName + " after acquiring " + stateToUpdate, attemptNumber);
+                    if(detailLog(attemptNumber)) {
+                        FileUtils.logDetail("Gained access to node " + nodeName + " after acquiring " + stateToUpdate, attemptNumber);
+                    }
                     handleNodeAccess(nodeName, node.getType(), fullValidation, attemptNumber);
                     nodesToRemove.add(nodeName);
                 }
@@ -743,8 +953,10 @@ public class AccessChecker {
             return null;
         }
         if(stateToUpdate.startsWith("Coin:")) {
+            // A coin item has the same name as its original chest. Removing that
+            // node here deletes the chest when the coin is found somewhere else,
+            // and the item placed in the chest is never collected.
             accessedNodes.add(stateToUpdate);
-            mapOfNodeNameToRequirementsObject.remove(stateToUpdate);
             queuedUpdates.remove(stateToUpdate);
             return null;
         }
@@ -772,7 +984,8 @@ public class AccessChecker {
             return "Sacred Orb";
         }
         if(!"Whip".equals(Settings.getCurrentStartingWeapon()) && "Whip".equals(stateToUpdate)) {
-            return null; // Whip is a removed item.
+            queuedUpdates.remove(stateToUpdate);
+            return null; // Whip is a removed item. Leave it out of the queue so the walk can finish.
         }
         if(stateToUpdate.equals("Vessel")) {
             if(Settings.getMedicineColor() != null) {
@@ -844,10 +1057,17 @@ public class AccessChecker {
                 if(fullValidation) {
                     String item = itemRandomizer.getItem(nodeName);
                     if (item == null) {
+                        if(recordingEmptyLocations) {
+                            reachedEmptyItemLocations.add(nodeName);
+                            break;
+                        }
                         throw new RuntimeException("Unable to find item at " + nodeName + " location of type " + nodeType.toString());
                     }
-                    if (!Settings.getCurrentRemovedItems().contains(item) && !Settings.getRemovedItems().contains(item)) {
-                        FileUtils.logDetail("Found item " + item, attemptNumber);
+                    if (!Settings.getCurrentRemovedItems().contains(item) && !Settings.getRemovedItems().contains(item)
+                            && !accessedNodes.contains(item) && !queuedUpdates.contains(item)) {
+                        if(detailLog(attemptNumber)) {
+                            FileUtils.logDetail("Found item " + item, attemptNumber);
+                        }
                         if(HolidaySettings.isFools2020Mode()) {
                             if("Fake Silver Shield".equals(item)) {
                                 queuedUpdates.add("Angel Shield");
@@ -866,7 +1086,9 @@ public class AccessChecker {
                 }
                 break;
             case NPC:
-                FileUtils.logDetail("Gained access to node " + nodeName, attemptNumber);
+                if(detailLog(attemptNumber)) {
+                    FileUtils.logDetail("Gained access to node " + nodeName, attemptNumber);
+                }
                 queuedUpdates.add(nodeName);
                 break;
             case NPC_LOCATION:
@@ -905,6 +1127,9 @@ public class AccessChecker {
                 queuedUpdates.addAll(transitionGateRandomizer.getTransitionExits(nodeName, attemptNumber));
                 break;
             case SHOP:
+                if(recordingEmptyLocations) {
+                    reachedShops.add(nodeName);
+                }
                 if(fullValidation) {
                     for (String shopItem : shopRandomizer.getShopItems(nodeName)) {
                         if (shopItem == null) {
@@ -913,7 +1138,9 @@ public class AccessChecker {
                         if (!accessedNodes.contains(shopItem) && !queuedUpdates.contains(shopItem)
                                 && !Settings.getRemovedItems().contains(shopItem)
                                 && !Settings.getCurrentRemovedItems().contains(shopItem)) {
-                            FileUtils.logDetail("Found item " + shopItem, attemptNumber);
+                            if(detailLog(attemptNumber)) {
+                                FileUtils.logDetail("Found item " + shopItem, attemptNumber);
+                            }
                             if(HolidaySettings.isFools2020Mode()) {
                                 if("Fake Silver Shield".equals(shopItem)) {
                                     queuedUpdates.add("Angel Shield");
@@ -938,7 +1165,9 @@ public class AccessChecker {
                 queuedUpdates.add(nodeName);
                 String reverseTransition = transitionGateRandomizer.getTransitionReverse(nodeName);
                 if(!accessedNodes.contains(reverseTransition) && !queuedUpdates.contains(reverseTransition)) {
-                    FileUtils.logDetail("Gained access to node " + reverseTransition + " through reverse transition " + nodeName, attemptNumber);
+                    if(detailLog(attemptNumber)) {
+                        FileUtils.logDetail("Gained access to node " + reverseTransition + " through reverse transition " + nodeName, attemptNumber);
+                    }
                     queuedUpdates.add(reverseTransition);
                     if("Transition: Goddess L2".equals(reverseTransition) ) {
                         queuedUpdates.add("Event: Special Statue Removal");
@@ -954,6 +1183,19 @@ public class AccessChecker {
             // Must be something not strictly required for the seed.
             // This doesn't prevent some conditionally required items from getting placed here, but it should mostly be optional stuff.
             return DataFromFile.getRandomRemovableItems().contains(item);
+        }
+        if("Provocative Bathing Suit".equals(location)
+                && Settings.isRandomizeForbiddenTreasure()
+                && Settings.isHTFullRandom()) {
+            // The same list placeForbiddenTreasureItem uses. Full random no
+            // longer pre-places the suit, so the fill has to enforce it.
+            if(DataFromFile.HT_BANNED_ITEMS.contains(item)
+                    || item.startsWith("Coin:")
+                    || item.startsWith("Trap:")
+                    || Settings.getRemovedItems().contains(item)
+                    || Settings.getCurrentRemovedItems().contains(item)) {
+                return false;
+            }
         }
         if(location.contains("Shop")) {
             location = location.substring(0, location.indexOf(")") + 1);
@@ -1091,8 +1333,9 @@ public class AccessChecker {
             }
         }
 
-        if(Settings.isRandomizeCursedChests() && Settings.getMaxRandomRemovedItems() == 0
-                && "Mulana Talisman".equals(item) && itemRandomizer.isCursedChestLocation(location, item)) {
+        List<String> cursedChests = Settings.getCurrentCursedChests();
+        if("Mulana Talisman".equals(item) && cursedChests != null && cursedChests.contains(location)) {
+            // The chest requires the talisman. The talisman cannot be inside it.
             return false;
         }
 
@@ -1147,7 +1390,93 @@ public class AccessChecker {
         this.npcRandomizer = npcRandomizer;
     }
 
+    private boolean detailLog(Integer attemptNumber) {
+        return !recordingEmptyLocations && Settings.isDetailedLoggingAttempt(attemptNumber);
+    }
+
+    /**
+     * True when defeating this boss immediately returns an ankh jewel. Used
+     * to fight the other bosses first. Item chests depend on "Event: X
+     * Defeated", not "Event: X Accessible". The chest's vanilla name is not
+     * the item in it.
+     */
+    private boolean bossImmediatelyUnlocksJewel(String bossAccessible) {
+        String bossDefeated = bossAccessible.replace("Accessible", "Defeated");
+        NodeWithRequirements defeatedNode = mapOfNodeNameToRequirementsObject.get(bossDefeated);
+        // The placement walk applies Accessible. The defeat, and anything
+        // behind it, happens only when that event is already enough to clear
+        // the defeat node.
+        if(defeatedNode != null && !defeatedNode.wouldBeClearedBy(bossAccessible)) {
+            return false;
+        }
+        Set<String> dependents = mapOfRequirementsToNodeNameObject.get(bossDefeated);
+        if(dependents == null) {
+            return false;
+        }
+        for(String nodeName : dependents) {
+            NodeWithRequirements node = mapOfNodeNameToRequirementsObject.get(nodeName);
+            if(node == null || !node.wouldBeClearedBy(bossDefeated)) {
+                continue;
+            }
+            if(placedItemIsAnkhJewel(nodeName, node.getType())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean placedItemIsAnkhJewel(String nodeName, NodeType nodeType) {
+        if(NodeType.ITEM_LOCATION.equals(nodeType) && itemRandomizer != null) {
+            String item = itemRandomizer.getItem(nodeName);
+            return item != null && item.contains("Ankh Jewel");
+        }
+        if(NodeType.SHOP.equals(nodeType) && shopRandomizer != null) {
+            for(String shopItem : shopRandomizer.getShopItems(nodeName)) {
+                if(shopItem != null && shopItem.contains("Ankh Jewel")) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     public boolean updateForBosses() {
+        if(recordingEmptyLocations) {
+            // Defeat one boss, then let the walk continue. The next time the
+            // queue is empty, the jewel count is checked again. Defeating every
+            // visible boss at once hides a fight that opens more bosses than
+            // the jewels that are left. The threaded validation check copies
+            // the whole graph per boss and cannot run while items are still
+            // assumed.
+            while(isEnoughAnkhJewelsToDefeatAllAccessibleBosses()) {
+                // Fight a boss that does not immediately return a jewel before
+                // one that does. Validation tries every open boss from this
+                // same state. Taking the jewel boss first hides a lock on the
+                // other boss until that later check.
+                String nextBoss = null;
+                for(String accessibleBoss : accessibleBossNodes) {
+                    if(accessedNodes.contains(accessibleBoss)) {
+                        continue;
+                    }
+                    if(nextBoss == null || (bossImmediatelyUnlocksJewel(nextBoss) && !bossImmediatelyUnlocksJewel(accessibleBoss))) {
+                        nextBoss = accessibleBoss;
+                    }
+                }
+                if(nextBoss == null) {
+                    return true;
+                }
+                NodeWithRequirements bossNode = mapOfNodeNameToRequirementsObject.get(nextBoss.replace("Accessible", "Defeated"));
+                if(bossNode == null) {
+                    accessibleBossNodes.remove(nextBoss);
+                    continue;
+                }
+                markBossAccessed(nextBoss);
+                if(!queuedUpdates.isEmpty()) {
+                    return true;
+                }
+            }
+            return false;
+        }
         List<Thread> threads = new ArrayList<>(accessibleBossNodes.size());
         List<AnkhJewelLockChecker> ankhJewelLockCheckers = new ArrayList<>();
         for(String bossNode : accessibleBossNodes) {
