@@ -7,6 +7,7 @@ import lmr.randomizer.Translations;
 import lmr.randomizer.node.CustomDoorPlacement;
 import lmr.randomizer.node.NodeWithRequirements;
 import lmr.randomizer.randomization.data.BacksideDoorData;
+import lmr.randomizer.util.ZoneConstants;
 
 import java.io.BufferedWriter;
 import java.io.IOException;
@@ -177,23 +178,7 @@ public class BacksideDoorRandomizer {
         while(!riskDoors.isEmpty()) {
             door1 = riskDoors.get(random.nextInt(riskDoors.size()));
             riskDoors.remove(door1);
-
-            if ("Door: F6".equals(door1) && !Settings.isRandomizeTransitionGates()) {
-                // Make sure F6 and F7 don't lead to each other.
-                do {
-                    door2 = unassignedDoors.get(random.nextInt(unassignedDoors.size()));
-                } while ("Door: F7".equals(door2));
-            }
-            else if ("Door: F7".equals(door1) && !Settings.isRandomizeTransitionGates()) {
-                // Make sure F6 and F7 don't lead to each other.
-                do {
-                    door2 = unassignedDoors.get(random.nextInt(unassignedDoors.size()));
-                } while ("Door: F6".equals(door2));
-            }
-            else {
-                door2 = unassignedDoors.get(random.nextInt(unassignedDoors.size()));
-            }
-
+            door2 = pickPartner(unassignedDoors, door1, random);
             unassignedDoors.remove(door2);
 
             key1 = swapFrontToBack(door2);
@@ -210,7 +195,7 @@ public class BacksideDoorRandomizer {
             door1 = unassignedDoors.get(random.nextInt(unassignedDoors.size()));
             unassignedDoors.remove(door1);
 
-            door2 = unassignedDoors.get(random.nextInt(unassignedDoors.size()));
+            door2 = pickPartner(unassignedDoors, door1, random);
             unassignedDoors.remove(door2);
 
             key1 = swapFrontToBack(door2);
@@ -222,6 +207,85 @@ public class BacksideDoorRandomizer {
             mapOfDoorToPairDoor.put(key1, key2);
             mapOfDoorToPairDoor.put(key2, key1);
         }
+    }
+
+    /**
+     * A must-exit door is the only way into its room. Two of them cannot lead
+     * to each other, or neither room can be entered. A start that already
+     * reaches the room takes that door back out of the set. Gate of Time
+     * (Surface) can walk to the mausoleum door, so that door may then lead
+     * to Nüwa. Raindrop opens the Goddess warp into the mausoleum when that
+     * warp is left on its vanilla partner.
+     */
+    private boolean isMustExit(String door) {
+        if("Door: B7".equals(door)) {
+            return true;
+        }
+        if("Door: F1".equals(door)) {
+            return true;
+        }
+        if("Door: F4".equals(door)) {
+            return !Settings.getEnabledGlitches().contains("Lamp Glitch");
+        }
+        if("Door: B9".equals(door)) {
+            if(Settings.getCurrentStartingLocation() == ZoneConstants.RETRO_SURFACE) {
+                return false;
+            }
+            if(Settings.getEnabledGlitches().contains("Raindrop") && !Settings.isRandomizeOneWayTransitions()) {
+                return false;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * addToMap never creates the door node whose room is Endless Corridor 1F.
+     * That node is the partner's entrance, so the pair only lets you into
+     * Endless. A must-exit partner would have no way in. Once the partner can
+     * be reached some other way, the door is just an exit into Endless.
+     */
+    private boolean opensOnlyIntoEndless(String door) {
+        return "Door: F8".equals(door);
+    }
+
+    private boolean isIllegalPair(String door1, String door2) {
+        if(!Settings.isRandomizeTransitionGates()
+                && !Settings.getEnabledGlitches().contains("Raindrop")
+                && (("Door: F6".equals(door1) && "Door: F7".equals(door2))
+                    || ("Door: F7".equals(door1) && "Door: F6".equals(door2)))) {
+            return true;
+        }
+        if((opensOnlyIntoEndless(door1) && isMustExit(door2))
+                || (opensOnlyIntoEndless(door2) && isMustExit(door1))) {
+            return true;
+        }
+        return isMustExit(door1) && isMustExit(door2);
+    }
+
+    /**
+     * Prefer a legal partner. If a plando has left only an illegal one, use
+     * it anyway so placement still finishes.
+     */
+    private String pickPartner(List<String> unassigned, String door1, Random random) {
+        List<String> legal = new ArrayList<>();
+        for(String candidate : unassigned) {
+            if(!isIllegalPair(door1, candidate)) {
+                legal.add(candidate);
+            }
+        }
+        List<String> pool = legal.isEmpty() ? unassigned : legal;
+        return pool.get(random.nextInt(pool.size()));
+    }
+
+    boolean connects(String location, String otherLocation) {
+        for(Map.Entry<String, String> paired : mapOfDoorToPairDoor.entrySet()) {
+            if(location.equals(backsideDoorLocationMap.get(paired.getKey()))
+                    && otherLocation.equals(backsideDoorLocationMap.get(paired.getValue()))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void randomizeBosses(Random random) {
