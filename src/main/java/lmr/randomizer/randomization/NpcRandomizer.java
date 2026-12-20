@@ -16,6 +16,14 @@ public class NpcRandomizer {
     // Ignores Former Mekuri Master which isn't always accessible.
     private static final List<String> SURFACE_INITIAL_DOOR_LOCATIONS =
             Arrays.asList("NPCL: Elder Xelpud", "NPCL: Nebur", "NPCL: Sidro", "NPCL: Modro", "NPCL: Hiner", "NPCL: Moger");
+    // These doors cannot be opened until the NPC has been talked to, so that NPC cannot be standing behind them.
+    private static final List<String> DOORS_REQUIRING_XELPUD =
+            Arrays.asList("Nebur", "Sidro", "Modro", "Hiner", "Moger");
+    private static final List<String> DOORS_REQUIRING_YIEGAH =
+            Collections.singletonList("Yiear Kungfu");
+    // State: Can Break Mekuri Wall, using only the starting weapon and the ammo a subweapon start gives.
+    private static final List<String> MEKURI_WALL_WEAPONS =
+            Arrays.asList("Whip", "Key Sword", "Axe", "Katana", "Earth Spear", "Shuriken", "Chakram", "Pistol");
 
     private Map<String, String> mapOfNpcDoorLocationToContents;
 
@@ -215,11 +223,24 @@ public class NpcRandomizer {
                 npcs.remove(customNPCPlacement.getNpcDoorContents());
             }
 
+            // Xelpud opens the Surface ruins door. From a Surface start, without Raindrop,
+            // the only doors that can be opened before talking to him are his own tent
+            // and, with a weapon that breaks it, the Mekuri wall. He has to be in one of those.
+            // Anywhere else, the player cannot leave the village. Yiegah has the same kind of
+            // lock on his brother's door, which would make both brother shops unreachable.
+            placeNpcInCandidateDoor("Elder Xelpud", xelpudDoors(npcDoors), npcDoors, npcs, random);
+            placeNpcInCandidateDoor("Yiegah Kungfu", doorsExcept(npcDoors, DOORS_REQUIRING_YIEGAH), npcDoors, npcs, random);
+
             String doorLocation;
             String npc;
             while(!npcs.isEmpty()) {
                 npc = npcs.remove(random.nextInt(npcs.size()));
-                doorLocation = npcDoors.remove(random.nextInt(npcDoors.size()));
+                List<String> candidates = doorsExcept(npcDoors, doorsRequiring(npc));
+                if(candidates.isEmpty()) {
+                    candidates = npcDoors;
+                }
+                doorLocation = candidates.get(random.nextInt(candidates.size()));
+                npcDoors.remove(doorLocation);
                 mapOfNpcDoorLocationToContents.put("NPCL: " + doorLocation, "NPC: " + npc);
             }
 
@@ -301,6 +322,53 @@ public class NpcRandomizer {
 //        mapOfNpcDoorLocationToContents.put("NPCL: Mulbruk", "NPC: Mulbruk");
 //        mapOfNpcDoorLocationToContents.put("NPCL: Stray fairy", "NPC: Stray fairy");
 //        mapOfNpcDoorLocationToContents.put("NPCL: Fairy", "NPC: Fairy");
+    }
+
+    private static List<String> doorsRequiring(String npc) {
+        if("Elder Xelpud".equals(npc)) {
+            return DOORS_REQUIRING_XELPUD;
+        }
+        if("Yiegah Kungfu".equals(npc)) {
+            return DOORS_REQUIRING_YIEGAH;
+        }
+        return Collections.emptyList();
+    }
+
+    private static List<String> doorsExcept(List<String> openDoors, List<String> excluded) {
+        List<String> candidates = new ArrayList<>();
+        for(String door : openDoors) {
+            if(!excluded.contains(door)) {
+                candidates.add(door);
+            }
+        }
+        return candidates;
+    }
+
+    private static List<String> xelpudDoors(List<String> openDoors) {
+        List<String> candidates = doorsExcept(openDoors, DOORS_REQUIRING_XELPUD);
+        if(LocationCoordinateMapper.isSurfaceStart() && !Settings.getEnabledGlitches().contains("Raindrop")) {
+            List<String> reachable = new ArrayList<>();
+            if(candidates.contains("Elder Xelpud")) {
+                reachable.add("Elder Xelpud");
+            }
+            if(candidates.contains("Former Mekuri Master") && MEKURI_WALL_WEAPONS.contains(Settings.getCurrentStartingWeapon())) {
+                reachable.add("Former Mekuri Master");
+            }
+            if(!reachable.isEmpty()) {
+                return reachable;
+            }
+        }
+        return candidates;
+    }
+
+    private void placeNpcInCandidateDoor(String npc, List<String> candidates, List<String> npcDoors, List<String> npcs, Random random) {
+        if(!npcs.contains(npc) || candidates.isEmpty()) {
+            return;
+        }
+        String door = candidates.get(random.nextInt(candidates.size()));
+        npcs.remove(npc);
+        npcDoors.remove(door);
+        mapOfNpcDoorLocationToContents.put("NPCL: " + door, "NPC: " + npc);
     }
 
     public List<String> getSurfaceShops() {
