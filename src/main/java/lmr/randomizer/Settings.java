@@ -15,6 +15,7 @@ import java.util.function.BiFunction;
  */
 public final class Settings {
     public static final int MAX_RANDOM_REMOVED_ITEMS_CURRENTLY_SUPPORTED = 99;
+    public static final String SEEDS_FOLDER = "seeds";
 
     public static Set<String> currentRemovedItems;
     public static List<String> currentCursedChests;
@@ -213,6 +214,14 @@ public final class Settings {
 
     public static void setStartingSeed(int startingSeed) {
         singleton.startingSeed = startingSeed;
+    }
+
+    public static File getSeedDirectory() {
+        return new File(SEEDS_FOLDER, Long.toString(getStartingSeed()));
+    }
+
+    public static File getSeedFile(String name) {
+        return new File(getSeedDirectory(), name);
     }
 
     public static String getLaMulanaBaseDir() {

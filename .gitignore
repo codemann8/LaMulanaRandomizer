@@ -12,7 +12,8 @@ misc/rcdType1.1.txt
 randomizer-config.txt
 log.txt
 
-# seed folders
+# Seed output. Numeric folders already in the root stay ignored by the next rule.
+/seeds/
 *[0-9]
 
 .vscode/

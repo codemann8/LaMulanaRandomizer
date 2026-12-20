@@ -932,7 +932,9 @@ public class FileUtils {
     }
 
     public static boolean importExistingSeed(File zipFile) {
-        File destinationFolder = new File(zipFile.getName().replaceAll("\\.zip$", ""));
+        File seedsFolder = new File(Settings.SEEDS_FOLDER);
+        seedsFolder.mkdirs();
+        File destinationFolder = new File(seedsFolder, zipFile.getName().replaceAll("\\.zip$", ""));
         if(!destinationFolder.exists()) {
             destinationFolder.mkdir();
         }
@@ -1067,7 +1069,7 @@ public class FileUtils {
 
     public static void writeMsd() {
         try {
-            DataOutputStream dataOutputStream = new DataOutputStream(new FileOutputStream(String.format("%d/map13.msd", Settings.getStartingSeed())));
+            DataOutputStream dataOutputStream = new DataOutputStream(new FileOutputStream(Settings.getSeedFile("map13.msd")));
             for(byte msdByte : Settings.goddessMsdBytes) {
                 dataOutputStream.writeByte(msdByte);
             }

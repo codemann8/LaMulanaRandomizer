@@ -17,7 +17,7 @@ public final class RcdWriter {
 
     public static void writeRcd(RcdFileData rcdFileData) throws IOException {
         List<Zone> rcdInfo = rcdFileData.getZones();
-        DataOutputStream dataOutputStream = new DataOutputStream(new FileOutputStream(String.format("%d/script.rcd", Settings.getStartingSeed())));
+        DataOutputStream dataOutputStream = new DataOutputStream(new FileOutputStream(Settings.getSeedFile("script.rcd")));
         dataOutputStream.writeShort(0);
 
         for(Zone zone : rcdInfo) {

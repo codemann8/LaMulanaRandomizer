@@ -307,8 +307,8 @@ public class Main {
 
             progressDialog.updateProgress(15, Translations.getText("setup.dir"));
 
-            File directory = new File(Long.toString(Settings.getStartingSeed()));
-            directory.mkdir();
+            File directory = Settings.getSeedDirectory();
+            directory.mkdirs();
 
             try {
                 Frame f = this;
@@ -447,7 +447,7 @@ public class Main {
 
                 FileUtils.logFlush("Copying rcd file from seed folder to La-Mulana install directory");
                 FileOutputStream fileOutputStream = new FileOutputStream(new File(Settings.getLaMulanaBaseDir() + "/data/mapdata/script.rcd"));
-                Files.copy(new File(String.format("%s/script.rcd", Settings.getStartingSeed())).toPath(), fileOutputStream);
+                Files.copy(Settings.getSeedFile("script.rcd").toPath(), fileOutputStream);
                 fileOutputStream.flush();
                 fileOutputStream.close();
                 FileUtils.logFlush("rcd copy complete");
@@ -455,7 +455,7 @@ public class Main {
                 FileUtils.logFlush("Copying dat file from seed folder to La-Mulana install directory");
                 fileOutputStream = new FileOutputStream(new File(String.format("%s/data/language/%s/script_code.dat",
                         Settings.getLaMulanaBaseDir(), Settings.getLanguage())));
-                Files.copy(new File(String.format("%s/script_code.dat", Settings.getStartingSeed())).toPath(), fileOutputStream);
+                Files.copy(Settings.getSeedFile("script_code.dat").toPath(), fileOutputStream);
                 fileOutputStream.flush();
                 fileOutputStream.close();
                 FileUtils.logFlush("dat copy complete");
@@ -464,7 +464,7 @@ public class Main {
                     FileUtils.logFlush("Copying msd file from seed folder to La-Mulana install directory");
                     fileOutputStream = new FileOutputStream(new File(String.format("%s/data/mapdata/map13.msd",
                             Settings.getLaMulanaBaseDir(), Settings.getLanguage())));
-                    Files.copy(new File(String.format("%s/map13.msd", Settings.getStartingSeed())).toPath(), fileOutputStream);
+                    Files.copy(Settings.getSeedFile("map13.msd").toPath(), fileOutputStream);
                     fileOutputStream.flush();
                     fileOutputStream.close();
                     FileUtils.logFlush("msd copy complete");
@@ -472,7 +472,7 @@ public class Main {
 
                 if(Settings.isSaveFileNeeded()) {
                     FileUtils.logFlush("Copying save file from seed folder to La-Mulana save directory");
-                    File saveFile = new File(String.format("%s/lm_00.sav", Settings.getStartingSeed()));
+                    File saveFile = Settings.getSeedFile("lm_00.sav");
                     if(saveFile.exists()) {
                         fileOutputStream = new FileOutputStream(
                                 new File(String.format("%s/lm_00.sav", Settings.getLaMulanaSaveDir())));
@@ -599,12 +599,15 @@ public class Main {
             DatFileData datFileData = new DatFileData(DatReader.getDatScriptInfo(false));
             TextEntry textEntry = datFileData.getItemDescriptionBlock().getDescription(ItemDescriptionBlock.MSX1);
             String msxDescription = FileUtils.dataToString(textEntry.getData());
+            new File(Settings.SEEDS_FOLDER).mkdirs();
+            String zipName;
             if(msxDescription.contains("Randomizer version")) {
-                return msxDescription.substring(msxDescription.lastIndexOf("Settings ")).replaceAll("Settings ", "") + ".zip";
+                zipName = msxDescription.substring(msxDescription.lastIndexOf("Settings ")).replaceAll("Settings ", "") + ".zip";
             }
             else {
-                return "randomizer-seed-export-unknown-version.zip";
+                zipName = "randomizer-seed-export-unknown-version.zip";
             }
+            return new File(Settings.SEEDS_FOLDER, zipName).getPath();
         }
 
         private boolean validateSettings() {
@@ -951,7 +954,7 @@ public class Main {
                 File settingsFile = new File("randomizer-config.txt");
                 if(settingsFile.exists()) {
                     FileOutputStream fileOutputStream = new FileOutputStream(
-                            new File(String.format("%s/randomizer-config.txt", Settings.getStartingSeed())));
+                            Settings.getSeedFile("randomizer-config.txt"));
                     Files.copy(settingsFile.toPath(), fileOutputStream);
                     fileOutputStream.flush();
                     fileOutputStream.close();
@@ -1113,7 +1116,7 @@ public class Main {
         FileUtils.logFlush("Writing save file");
         try {
             DataOutputStream dataOutputStream = new DataOutputStream(new FileOutputStream(
-                    String.format("%s/lm_00.sav", Settings.getStartingSeed())));
+                    Settings.getSeedFile("lm_00.sav")));
             dataOutputStream.write(saveData);
             dataOutputStream.flush();
             dataOutputStream.close();
@@ -1587,7 +1590,7 @@ public class Main {
                                         NpcRandomizer npcRandomizer, TransitionGateRandomizer transitionGateRandomizer,
                                         BacksideDoorRandomizer backsideDoorRandomizer, SealRandomizer sealRandomizer,
                                         int attempt) throws IOException {
-        BufferedWriter writer = FileUtils.getFileWriter(String.format("%d/spoiler.txt", Settings.getStartingSeed()));
+        BufferedWriter writer = FileUtils.getFileWriter(Settings.getSeedFile("spoiler.txt").getPath());
         if (writer == null) {
             return;
         }
@@ -1608,7 +1611,7 @@ public class Main {
         writer.flush();
         writer.close();
         if (!Settings.getCurrentRemovedItems().isEmpty() || !Settings.getRemovedItems().isEmpty()) {
-            writer = FileUtils.getFileWriter(String.format("%s/removed_items.txt", Settings.getStartingSeed()));
+            writer = FileUtils.getFileWriter(Settings.getSeedFile("removed_items.txt").getPath());
             if (writer == null) {
                 return;
             }
