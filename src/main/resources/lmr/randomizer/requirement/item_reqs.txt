@@ -203,7 +203,6 @@ Sacred Orb (Surface) => Location: Surface [Main], Helmet, Feather, Attack: Chest
 #Sacred Orb (Surface) => Location: Surface [Main], Helmet, Event: Bahamut Defeated, Attack: Shuriken, Setting: Not Fools2021
 #Sacred Orb (Surface) => Location: Surface [Main], Helmet, Event: Bahamut Defeated, Attack: Rolling Shuriken, Setting: Not Fools2021
 #Sacred Orb (Surface) => Location: Surface [Main], Helmet, Event: Bahamut Defeated, Attack: Chakram, Setting: Not Fools2021
-#Sacred Orb (Surface) => Location: Surface [Main], Helmet, Event: Bahamut Defeated, Attack: Bomb, Setting: Not Fools2021
 #Sacred Orb (Surface) => Location: Surface [Main], Helmet, Event: Bahamut Defeated, Attack: Pistol, Setting: Not Fools2021
 #Sacred Orb (Surface) => Location: Surface [Main], Helmet, Feather, Event: Bahamut Defeated, Attack: Flare Gun, Setting: Not Fools2021
 Sacred Orb (Surface) => Location: Surface [Main], Attack: Forward, Setting: Fools2021, Scalesphere
